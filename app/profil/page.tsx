@@ -279,7 +279,16 @@ export default function ProfilePage() {
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    await updateProfile(formData);
+    const payload: UserProfile = {
+      ...formData,
+      kpss_score: formData.kpss_score ?? null,
+      ales_score: formData.ales_score ?? null,
+      yds_score: formData.yds_score ?? null,
+      height: formData.height ?? undefined,
+      weight: formData.weight ?? undefined,
+      experience_years: formData.experience_years ?? undefined,
+    } as any;
+    await updateProfile(payload);
     setSavedSuccess(true);
     setTimeout(() => {
       setSavedSuccess(false);

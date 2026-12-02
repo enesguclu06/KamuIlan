@@ -52,7 +52,10 @@ export function UserProfileProvider({ children }: { children: React.ReactNode })
     async function loadInitialProfile() {
       let currentLoggedInEmail: string | null = null;
 
-      // 1. Supabase Auth kontrolü
+      // 1. Supabase Auth kontrolü (Sadece kimlik/oturum tespiti ve yedek profil; asla taze sunucu verisini ezmez)
+      let supaMetaProfile: UserProfile | null = null;
+      let supaMetaFavorites: string[] | null = null;
+
       if (isSupabaseConfigured && supabase) {
         try {
           const { data: { session } } = await supabase.auth.getSession();
@@ -65,16 +68,10 @@ export function UserProfileProvider({ children }: { children: React.ReactNode })
             const metaFavorites = session.user.user_metadata?.favorites;
 
             if (metaProfile && (metaProfile.department || metaProfile.kpss_score || metaProfile.education_level || metaProfile.full_name)) {
-              setProfile(metaProfile as UserProfile);
-              if (Array.isArray(metaFavorites)) {
-                const cleaned = sanitizeFavorites(metaFavorites);
-                setFavorites(cleaned);
-                try {
-                  localStorage.setItem(FAVS_KEY, JSON.stringify(cleaned));
-                } catch {}
-              }
-              setIsLoading(false);
-              return;
+              supaMetaProfile = metaProfile as UserProfile;
+            }
+            if (Array.isArray(metaFavorites)) {
+              supaMetaFavorites = sanitizeFavorites(metaFavorites);
             }
           }
         } catch (e) {
@@ -99,13 +96,16 @@ export function UserProfileProvider({ children }: { children: React.ReactNode })
         }
       }
 
-      // 3. Kullanıcı profili yükleme (Önce Sunucudan, sonra Hesap DB'sinden, en son Global LocalStorage'dan)
+      // 3. Kullanıcı profili yükleme (Önce güncel Sunucu API, yoksa Yerel Hesap DB, yoksa Global LocalStorage / Supabase token yedeği)
       let foundProfile: UserProfile | null = null;
 
-      // A) Sunucudan kontrol et (Farklı cihazlar/telefonlar arası senkronizasyon için)
+      // A) Sunucudan kontrol et (cache: no-store ile daima en güncel DB/metadata verisini al)
       if (currentLoggedInEmail) {
         try {
-          const res = await fetch(`/api/user/profile?email=${encodeURIComponent(currentLoggedInEmail)}`);
+          const res = await fetch(
+            `/api/user/profile?email=${encodeURIComponent(currentLoggedInEmail)}&_t=${Date.now()}`,
+            { cache: 'no-store' }
+          );
           if (res.ok) {
             const data = await res.json();
             if (data?.found && data?.profile) {
@@ -124,20 +124,25 @@ export function UserProfileProvider({ children }: { children: React.ReactNode })
         }
       }
 
-      // B) Yerel Hesap Veritabanından kontrol et
-      if (!foundProfile && currentLoggedInEmail) {
+      // B) Yerel Hesap Veritabanından kontrol et (veya sunucuya göre daha yeniyse tercih et)
+      let localAccountProfile: UserProfile | null = null;
+      if (currentLoggedInEmail) {
         try {
           const dbRaw = localStorage.getItem(ACCOUNTS_DB_KEY);
           if (dbRaw) {
             const db = JSON.parse(dbRaw);
             if (db[currentLoggedInEmail]?.profile) {
-              foundProfile = db[currentLoggedInEmail].profile;
+              localAccountProfile = db[currentLoggedInEmail].profile;
             }
           }
         } catch {}
       }
 
-      // C) Global LocalStorage yedeğinden kontrol et
+      if (!foundProfile && localAccountProfile) {
+        foundProfile = localAccountProfile;
+      }
+
+      // C) Global LocalStorage veya Supabase token metadata yedeği
       if (!foundProfile) {
         try {
           const local = localStorage.getItem(STORAGE_KEY);
@@ -150,7 +155,30 @@ export function UserProfileProvider({ children }: { children: React.ReactNode })
         } catch {}
       }
 
+      if (!foundProfile && supaMetaProfile) {
+        foundProfile = supaMetaProfile;
+      }
+
+      // Eğer tarayıcıda yakın zamanda kaydedilmiş daha yeni tarihli bir profil varsa onu koru
+      if (foundProfile && localAccountProfile) {
+        const srvTs = Date.parse((foundProfile as any).updated_at || '') || 0;
+        const locTs = Date.parse((localAccountProfile as any).updated_at || '') || 0;
+        if (locTs > srvTs) {
+          foundProfile = localAccountProfile;
+        }
+      }
+
+      if (foundProfile) {
+        try {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(foundProfile));
+        } catch {}
+      }
+
       setProfile(foundProfile);
+
+      if (supaMetaFavorites && supaMetaFavorites.length > 0 && favorites.length === 0) {
+        setFavorites(supaMetaFavorites);
+      }
 
       // 4. Favoriler Depolama (LocalStorage)
       try {
@@ -178,17 +206,21 @@ export function UserProfileProvider({ children }: { children: React.ReactNode })
   }, []);
 
   const updateProfile = async (newProfile: UserProfile) => {
-    setProfile(newProfile);
+    const stampedProfile: UserProfile & { updated_at?: string } = {
+      ...newProfile,
+      updated_at: new Date().toISOString(),
+    };
+    setProfile(stampedProfile);
 
     // 1. Global LocalStorage'a kaydet
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(newProfile));
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(stampedProfile));
     } catch (e) {
       console.warn('LocalStorage yazma hatası:', e);
     }
 
     // 2. Aktif e-posta hesabına özel hesap veritabanına kaydet
-    let activeEmail = userEmail || newProfile.email;
+    let activeEmail = userEmail || stampedProfile.email;
     if (!activeEmail) {
       try {
         const stored = localStorage.getItem(AUTH_KEY);
@@ -218,9 +250,9 @@ export function UserProfileProvider({ children }: { children: React.ReactNode })
         const existingLocalRecord = db[normEmail] || {};
         db[normEmail] = {
           ...existingLocalRecord,
-          profile: newProfile,
+          profile: stampedProfile,
           favorites,
-          fullName: newProfile.full_name || existingLocalRecord.fullName || (isAccountRegistered ? normEmail.split('@')[0] : 'Misafir Aday'),
+          fullName: stampedProfile.full_name || existingLocalRecord.fullName || (isAccountRegistered ? normEmail.split('@')[0] : 'Misafir Aday'),
           isRegistered: isAccountRegistered,
           updatedAt: new Date().toISOString(),
         };
@@ -236,14 +268,32 @@ export function UserProfileProvider({ children }: { children: React.ReactNode })
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             email: normEmail,
-            profile: newProfile,
+            profile: stampedProfile,
             favorites,
-            fullName: newProfile.full_name,
+            fullName: stampedProfile.full_name,
             isRegistered: isAccountRegistered,
           }),
         });
       } catch (err) {
         console.warn('Sunucuya profil yazma isteği hatası:', err);
+      }
+
+      // 4. Tarayıcıdaki Supabase Auth session token metadata'sını da taze tut
+      if (isSupabaseConfigured && supabase && isAccountRegistered) {
+        try {
+          const { data: { session } } = await supabase.auth.getSession();
+          if (session?.user) {
+            await supabase.auth.updateUser({
+              data: {
+                full_name: stampedProfile.full_name || session.user.user_metadata?.full_name,
+                profile: stampedProfile,
+                favorites,
+              },
+            });
+          }
+        } catch (supaSyncErr) {
+          console.warn('Supabase client session metadata tazeleme hatası:', supaSyncErr);
+        }
       }
     }
   };

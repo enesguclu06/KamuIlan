@@ -95,6 +95,10 @@ export function pickSchemaProfileFields(userId: string, profile: any, fullName?:
   const validMilitary = ['YAPILDI', 'MUAFIYET', 'TECİLLİ', 'YOK'];
   const safeMilitary = validMilitary.includes(profile?.military_status) ? profile.military_status : 'YOK';
 
+  const numKpss = profile?.kpss_score !== null && profile?.kpss_score !== undefined && profile?.kpss_score !== '' ? Number(profile.kpss_score) : NaN;
+  const numAles = profile?.ales_score !== null && profile?.ales_score !== undefined && profile?.ales_score !== '' ? Number(profile.ales_score) : NaN;
+  const numYds = profile?.yds_score !== null && profile?.yds_score !== undefined && profile?.yds_score !== '' ? Number(profile.yds_score) : NaN;
+
   return {
     user_id: userId,
     full_name: fullName || profile?.full_name || null,
@@ -104,11 +108,11 @@ export function pickSchemaProfileFields(userId: string, profile: any, fullName?:
     department: profile?.department || null,
     graduation_status: safeGradStatus,
     kpss_type: safeKpss,
-    kpss_score: typeof profile?.kpss_score === 'number' && profile.kpss_score >= 0 && profile.kpss_score <= 100 ? profile.kpss_score : 0,
+    kpss_score: !Number.isNaN(numKpss) && numKpss >= 0 && numKpss <= 100 ? numKpss : 0,
     ales_type: safeAles,
-    ales_score: typeof profile?.ales_score === 'number' && profile.ales_score >= 0 && profile.ales_score <= 100 ? profile.ales_score : null,
+    ales_score: !Number.isNaN(numAles) && numAles >= 0 && numAles <= 100 ? numAles : null,
     yds_level: safeYds,
-    yds_score: typeof profile?.yds_score === 'number' && profile.yds_score >= 0 && profile.yds_score <= 100 ? profile.yds_score : null,
+    yds_score: !Number.isNaN(numYds) && numYds >= 0 && numYds <= 100 ? numYds : null,
     military_status: safeMilitary,
     residence_city: profile?.residence_city || profile?.city || null,
     certificates: Array.isArray(profile?.certificates) ? profile.certificates : [],

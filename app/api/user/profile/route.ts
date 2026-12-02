@@ -37,41 +37,62 @@ export async function GET(req: NextRequest) {
           if (data) dbRow = data;
         } catch {}
 
-        const mergedProfile = mergeProfilesSafe(dbRow, localRecord?.profile, meta.profile, {
+        // meta.profile en güncel tam profil JSON'udur; yalnızca eksik alanlar için dbRow yedeğine bakılır
+        // Açıkça null yapılan (silinen) sayısal alanlar dbRow'dan geri getirilmez.
+        const mergedProfile: Record<string, any> = {
+          ...mergeProfilesSafe(dbRow, meta.profile),
           email,
           user_id: supaUser.id,
           full_name: meta.full_name || meta.profile?.full_name || dbRow?.full_name || localRecord?.fullName,
           is_registered: true,
-        });
+        };
+        if (meta.profile && 'ales_score' in meta.profile && meta.profile.ales_score === null) {
+          mergedProfile.ales_score = null;
+        }
+        if (meta.profile && 'yds_score' in meta.profile && meta.profile.yds_score === null) {
+          mergedProfile.yds_score = null;
+        }
+        if (meta.profile && 'kpss_score' in meta.profile && meta.profile.kpss_score === null) {
+          mergedProfile.kpss_score = null;
+        }
 
         const favorites = Array.isArray(meta.favorites)
           ? meta.favorites
           : localRecord?.favorites || [];
 
-        return NextResponse.json({
-          success: true,
-          found: true,
-          profile: mergedProfile,
-          favorites,
-          fullName: mergedProfile.full_name,
-          isRegistered: true,
-        });
+        return NextResponse.json(
+          {
+            success: true,
+            found: true,
+            profile: mergedProfile,
+            favorites,
+            fullName: mergedProfile.full_name,
+            isRegistered: true,
+          },
+          { headers: { 'Cache-Control': 'no-store, max-age=0' } }
+        );
       }
     }
 
     // 2. Yerel sunucu deposundan kontrol et
     if (localRecord && localRecord.profile) {
-      return NextResponse.json({
-        success: true,
-        found: true,
-        profile: localRecord.profile,
-        favorites: localRecord.favorites || [],
-        fullName: localRecord.fullName || localRecord.profile?.full_name,
-        isRegistered: Boolean(localRecord.isRegistered),
-      });
+      return NextResponse.json(
+        {
+          success: true,
+          found: true,
+          profile: localRecord.profile,
+          favorites: localRecord.favorites || [],
+          fullName: localRecord.fullName || localRecord.profile?.full_name,
+          isRegistered: Boolean(localRecord.isRegistered),
+        },
+        { headers: { 'Cache-Control': 'no-store, max-age=0' } }
+      );
     }
 
-    return NextResponse.json({ success: true, found: false });
+    return NextResponse.json(
+      { success: true, found: false },
+      { headers: { 'Cache-Control': 'no-store, max-age=0' } }
+    );
   } catch (err: any) {
     return NextResponse.json({ error: err.message || 'Profil getirme hatası' }, { status: 500 });
   }
@@ -104,7 +125,14 @@ export async function POST(req: NextRequest) {
       (computedIsRegistered ? normEmail.split('@')[0] : 'Misafir Aday');
 
     const mergedProfile = profile
-      ? mergeProfilesSafe(existing.profile, profile)
+      ? {
+          ...(existing.profile || {}),
+          ...profile,
+          email: normEmail,
+          full_name: resolvedFullName,
+          is_registered: computedIsRegistered,
+          updated_at: new Date().toISOString(),
+        }
       : existing.profile;
     const mergedFavorites = favorites || existing.favorites || [];
 
