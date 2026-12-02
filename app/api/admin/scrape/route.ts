@@ -2,22 +2,22 @@ import { NextRequest, NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabase/admin';
 import { SAMPLE_ANNOUNCEMENTS } from '@/lib/sample-data';
 import { isAdminAuthorized } from '@/lib/server/admin-auth';
+import {
+  filterActionableConditions,
+  isCorruptedOrAcademicFacultyAnnouncement,
+} from '@/lib/announcement-filters';
 
 const GEMINI_API_KEY = process.env.GEMINI_API_KEY || '';
 const GEMINI_MODEL = process.env.GEMINI_MODEL_NAME || 'gemini-2.5-flash';
 
 function sanitizePositionForSchema(p: any, announcementId: string) {
-  const validEdu = ['LISE', 'ONLISANS', 'LISANS'];
-  const safeEdu = validEdu.includes(p.education_level)
-    ? p.education_level
-    : p.education_level === 'YUKSEK_LISANS'
-      ? 'LISANS'
-      : 'LISANS';
+  const validEdu = ['LISE', 'ONLISANS', 'LISANS', 'YUKSEK_LISANS'];
+  const safeEdu = validEdu.includes(p.education_level) ? p.education_level : 'LISANS';
 
   const validKpss = ['KPSSP3', 'KPSSP93', 'KPSSP94', 'KPSS_YOK'];
-  const safeKpss = validKpss.includes(p.kpss_type) ? p.kpss_type : 'KPSSP3';
+  const safeKpss = validKpss.includes(p.kpss_type) ? p.kpss_type : 'KPSS_YOK';
 
-  const validExam = ['MULAKAT', 'KPSS_PUAN_USTUNLUGU', 'UYGULAMALI'];
+  const validExam = ['MULAKAT', 'KPSS_PUAN_USTUNLUGU', 'UYGULAMALI', 'KURUM_SINAVI'];
   const safeExam = validExam.includes(p.exam_type) ? p.exam_type : 'MULAKAT';
 
   const validYds = ['YOK', 'E', 'D', 'C', 'B', 'A'];
@@ -32,7 +32,7 @@ function sanitizePositionForSchema(p: any, announcementId: string) {
     quota: Math.max(1, Number(p.quota) || 1),
     education_level: safeEdu,
     kpss_type: safeKpss,
-    min_kpss_score: Math.min(100, Math.max(0, Number(p.min_kpss_score) || 0)),
+    min_kpss_score: safeKpss === 'KPSS_YOK' ? 0 : Math.min(100, Math.max(0, Number(p.min_kpss_score) || 0)),
     min_ales_score: p.min_ales_score ?? null,
     ales_type: p.ales_type ?? null,
     allowed_departments: Array.isArray(p.allowed_departments) ? p.allowed_departments : [],
@@ -42,7 +42,7 @@ function sanitizePositionForSchema(p: any, announcementId: string) {
     max_age: p.max_age && p.max_age >= 18 && p.max_age <= 70 ? p.max_age : null,
     gender_requirement: safeGender,
     cities: Array.isArray(p.cities) && p.cities.length > 0 ? p.cities : ['TÜRKİYE GENELİ'],
-    special_conditions: Array.isArray(p.special_conditions) ? p.special_conditions : [],
+    special_conditions: filterActionableConditions(Array.isArray(p.special_conditions) ? p.special_conditions : []),
     exam_type: safeExam,
   };
 }
@@ -72,7 +72,7 @@ async function fetchLiveResmiGazeteLinks(daysBack = 1): Promise<Array<{ title: s
 
       for (const m of matches) {
         const href = m[1].trim();
-        const title = m[2].replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+        const title = m[2].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
         if (!title || !href.toLowerCase().endsWith('.pdf')) continue;
 
         const lowerTitle = title.toLowerCase();
@@ -109,9 +109,10 @@ async function analyzeResmiGazetePdfWithGemini(pdfUrl: string, linkTitle: string
     const base64Pdf = Buffer.from(arrayBuf).toString('base64');
     const prompt = `
 Bu Resmî Gazete PDF belgesini incele.
-1) Bu belge bir KAMU PERSONELİ / MEMUR / SÖZLEŞMELİ / İŞÇİ / UZMAN YARDIMCISI / AKADEMİK PERSONEL ALIMI İLANI mı?
-   (Eğer ihale, düzeltme, yönetmelik, kayıp ilanı veya tebligat ise is_recruitment: false döndür.)
-2) Eğer personel alım ilanı ise (is_recruitment: true), aşağıdaki JSON şemasında yapılandır:
+1) Bu belge bir KAMU PERSONELİ / MEMUR / SÖZLEŞMELİ / İŞÇİ / UZMAN YARDIMCISI / ÖĞRETİM GÖREVLİSİ / ARAŞTIRMA GÖREVLİSİ ALIMI İLANI mı?
+   - Eğer ihale, düzeltme, yönetmelik, kayıp ilanı veya tebligat ise is_recruitment: false döndür.
+   - Eğer Prof. Dr., Doç. Dr., Dr. Öğr. Üyesi gibi ÖĞRETİM ÜYESİ (Tıpta Uzmanlık, Doçentlik, Doktora unvanı arayan) veya vakıf üniversitesi 4857 sayılı İş Kanunu akademik kadro ilanıysa da is_recruitment: false döndür!
+2) Eğer geçerli personel alım ilanı ise (is_recruitment: true), aşağıdaki JSON şemasında yapılandır:
 {
   "is_recruitment": true | false,
   "institution": "Kurum Adı (Örn: Rekabet Kurumu)",
@@ -123,20 +124,27 @@ Bu Resmî Gazete PDF belgesini incele.
     {
       "title": "Kadro Ünvanı",
       "quota": 1,
-      "education_level": "LISE" | "ONLISANS" | "LISANS",
+      "education_level": "LISE" | "ONLISANS" | "LISANS" | "YUKSEK_LISANS",
       "kpss_type": "KPSSP3" | "KPSSP93" | "KPSSP94" | "KPSS_YOK",
       "min_kpss_score": 70.0,
+      "min_ales_score": null,
+      "ales_type": null,
       "allowed_departments": ["Bölüm 1"],
       "is_any_department": false,
       "min_yds_level": "YOK" | "E" | "D" | "C" | "B" | "A",
       "max_age": 35,
       "gender_requirement": "HEPSI" | "ERKEK" | "KADIN",
       "cities": ["ANKARA"],
-      "special_conditions": ["Özel şart"],
-      "exam_type": "MULAKAT" | "KPSS_PUAN_USTUNLUGU" | "UYGULAMALI"
+      "special_conditions": ["Sadece somut ek belge/tecrübe/ehliyet şartı"],
+      "exam_type": "MULAKAT" | "KPSS_PUAN_USTUNLUGU" | "UYGULAMALI" | "KURUM_SINAVI"
     }
   ]
 }
+Önemli Kurallar:
+- Eğer tek bir kadro birden fazla öğrenim düzeyine ve KPSS türüne açıksa (örneğin 'Ortaöğretim veya Önlisans mezunu - KPSSP94 / KPSSP93'), bunu her öğrenim düzeyi + KPSS çifti için ayrı pozisyon olarak yaz (örn. biri education_level: 'LISE', kpss_type: 'KPSSP94'; diğeri education_level: 'ONLISANS', kpss_type: 'KPSSP93') ki Lisans adayları yanlışlıkla Ortaöğretim/Önlisans kadrosuna eşleştirilmesin.
+- Yalnızca metinde açıkça 'herhangi bir lisans/önlisans/ortaöğretim programından mezun' yazıyorsa is_any_department: true yap; belirli bölüm/fakülte/anabilim dalı yazıyorsa mutlaka allowed_departments'a ekle ve is_any_department: false tut.
+- special_conditions içine ASLA 'Arşiv araştırması olumlu olmak', 'Güvenlik soruşturması olumlu olmak', '657 sayılı Kanun 48. madde', 'Türk vatandaşı olmak', 'Kamu haklarından mahrum olmamak' gibi standart memuriyet/atama sonrası ifadeleri EKLEME!
+- İlanda KPSS yoksa kpss_type: "KPSS_YOK", min_kpss_score: 0 ver.
 Bağlantı Başlığı: ${linkTitle}
 `;
 
@@ -166,7 +174,12 @@ Bağlantı Başlığı: ${linkTitle}
     const txt = json.candidates?.[0]?.content?.parts?.[0]?.text;
     if (!txt) return null;
     const parsed = JSON.parse(txt);
-    if (!parsed?.is_recruitment || !Array.isArray(parsed.positions) || parsed.positions.length === 0) {
+    if (
+      !parsed?.is_recruitment ||
+      isCorruptedOrAcademicFacultyAnnouncement(parsed) ||
+      !Array.isArray(parsed.positions) ||
+      parsed.positions.length === 0
+    ) {
       return null;
     }
     return parsed;
@@ -190,6 +203,39 @@ export async function POST(req: NextRequest) {
 
     let addedCount = 0;
     let liveResmiGazeteCount = 0;
+    let cleanedAnnouncementsCount = 0;
+    let cleanedPositionsCount = 0;
+
+    // 0. Veritabanındaki bozuk fallback / Öğretim Üyesi kayıtlarını ve 'arşiv araştırması' gürültülerini temizle
+    const { data: existingAnns } = await supabaseAdmin
+      .from('announcements')
+      .select('id, institution, title, raw_summary, positions(id, title, education_level, min_kpss_score, is_any_department, special_conditions)');
+
+    if (existingAnns && existingAnns.length > 0) {
+      const corruptedIds: string[] = [];
+      for (const ann of existingAnns) {
+        if (isCorruptedOrAcademicFacultyAnnouncement(ann)) {
+          corruptedIds.push(ann.id);
+          continue;
+        }
+        for (const pos of ann.positions || []) {
+          const orig = Array.isArray(pos.special_conditions) ? pos.special_conditions : [];
+          const cleaned = filterActionableConditions(orig);
+          if (cleaned.length !== orig.length) {
+            await supabaseAdmin
+              .from('positions')
+              .update({ special_conditions: cleaned })
+              .eq('id', pos.id);
+            cleanedPositionsCount++;
+          }
+        }
+      }
+
+      if (corruptedIds.length > 0) {
+        await supabaseAdmin.from('announcements').delete().in('id', corruptedIds);
+        cleanedAnnouncementsCount = corruptedIds.length;
+      }
+    }
 
     // 1. Önce doğrulanmış güncel havuzu şemaya uygun şekilde Supabase ile senkronize et
     for (const ann of SAMPLE_ANNOUNCEMENTS) {
@@ -235,9 +281,31 @@ export async function POST(req: NextRequest) {
         .single();
 
       if (insertedAnn && !annErr) {
-        const positionsToInsert = (ann.positions || []).map(p => sanitizePositionForSchema(p, insertedAnn.id));
-        if (positionsToInsert.length > 0) {
-          await supabaseAdmin.from('positions').insert(positionsToInsert);
+        const expandedPositions: any[] = [];
+        for (const p of ann.positions || []) {
+          const levels = Array.isArray((p as any).allowed_education_levels) ? (p as any).allowed_education_levels : null;
+          const kpssList = Array.isArray((p as any).allowed_kpss_types) ? (p as any).allowed_kpss_types : null;
+          if (levels && levels.length > 1) {
+            levels.forEach((lvl: string, idx: number) => {
+              const matchedKpss = kpssList?.[idx] || (lvl === 'LISE' ? 'KPSSP94' : lvl === 'ONLISANS' ? 'KPSSP93' : p.kpss_type);
+              expandedPositions.push(
+                sanitizePositionForSchema(
+                  {
+                    ...p,
+                    title: `${p.title} (${lvl === 'LISE' ? 'Ortaöğretim' : lvl === 'ONLISANS' ? 'Önlisans' : lvl})`,
+                    education_level: lvl,
+                    kpss_type: matchedKpss,
+                  },
+                  insertedAnn.id
+                )
+              );
+            });
+          } else {
+            expandedPositions.push(sanitizePositionForSchema(p, insertedAnn.id));
+          }
+        }
+        if (expandedPositions.length > 0) {
+          await supabaseAdmin.from('positions').insert(expandedPositions);
         }
         addedCount++;
       }
@@ -294,9 +362,11 @@ export async function POST(req: NextRequest) {
       success: true,
       addedCount,
       liveResmiGazeteCount,
+      cleanedAnnouncementsCount,
+      cleanedPositionsCount,
       message:
-        addedCount > 0
-          ? `${addedCount} adet yeni kamu ilanı (${liveResmiGazeteCount} canlı Resmî Gazete PDF) veritabanına eklendi!`
+        addedCount > 0 || cleanedAnnouncementsCount > 0 || cleanedPositionsCount > 0
+          ? `${addedCount} yeni ilan eklendi (${liveResmiGazeteCount} canlı Resmî Gazete PDF); ${cleanedAnnouncementsCount} hatalı/öğretim üyesi kaydı ve ${cleanedPositionsCount} kadrodaki prosedür şartı temizlendi.`
           : 'Tüm güncel Resmî Gazete ve kurum ilanları zaten veritabanında mevcut.',
     });
   } catch (error: any) {

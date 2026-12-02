@@ -28,8 +28,6 @@ TARGET_KEYWORDS = [
     "denetçi yardımcısı",
     "araştırma görevlisi",
     "öğretim görevlisi",
-    "öğretim üyesi",
-    "öğretim elemanı",
     "bilişim personeli",
     "zabıt kâtibi",
     "zabıt katibi",
@@ -72,16 +70,52 @@ HEADERS = {
     "Accept-Language": "tr-TR,tr;q=0.9,en-US;q=0.8,en;q=0.7",
 }
 
+ACADEMIC_FACULTY_EXCLUDE_KEYWORDS = [
+    "öğretim üyesi alım",
+    "öğretim üyesi alınacaktır",
+    "öğretim üyeleri alınacaktır",
+    "doçent ünvanına sahip",
+    "doçent unvanına sahip",
+    "dr. öğr. üyesi",
+    "doktor öğretim üyesi",
+    "alanında uzmanlık yapmış olmak",
+    "alanında doktora yapmış olmak",
+]
+
+NON_ACADEMIC_OR_JUNIOR_OVERRIDE_KEYWORDS = [
+    "kpss",
+    "sözleşmeli personel",
+    "büro personeli",
+    "memur alım",
+    "işçi alım",
+    "araştırma görevlisi",
+    "öğretim görevlisi",
+]
+
+def _tr_lower(text: str) -> str:
+    return (
+        text.replace("İ", "i")
+        .replace("I", "ı")
+        .lower()
+    )
+
 def is_target_announcement(text: str) -> bool:
     """Verilen ilan metninin (veya başlığının) kamu personel/memur alımıyla ilgili olup olmadığını kontrol eder."""
     if not text:
         return False
-    lower_text = text.lower()
+    lower_text = _tr_lower(text)
+
+    # Saf Öğretim Üyesi (Prof/Doç/Dr. Öğr. Üyesi / Tıp Uzmanlık / Doktora) ilanlarını ele
+    is_faculty_only = any(k in lower_text for k in ACADEMIC_FACULTY_EXCLUDE_KEYWORDS)
+    has_target_override = any(k in lower_text for k in NON_ACADEMIC_OR_JUNIOR_OVERRIDE_KEYWORDS)
+    if is_faculty_only and not has_target_override:
+        return False
+
     return any(keyword in lower_text for keyword in TARGET_KEYWORDS)
 
 def is_likely_non_hr_link(title: str) -> bool:
     """Mahkeme tebligatı veya icra gibi bariz personel dışı linkleri önceden eler."""
-    lower_title = title.lower()
+    lower_title = _tr_lower(title)
     return any(prefix in lower_title for prefix in EXCLUDE_INSTITUTION_PREFIXES)
 
 def get_existing_urls_from_supabase() -> set:
@@ -134,7 +168,7 @@ def fetch_resmi_gazete_daily_links(
 
                 day_count = 0
                 for link in links:
-                    title = " ".join(link.get_text(strip=True).split())
+                    title = " ".join(link.get_text(" ", strip=True).split())
                     href = link["href"].strip()
 
                     if not title or len(title) < 6:

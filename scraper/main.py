@@ -72,6 +72,8 @@ def save_announcement_to_supabase(parsed, source_url: str, source: str = "RESMI_
                 "education_level": pos.education_level,
                 "kpss_type": pos.kpss_type,
                 "min_kpss_score": pos.min_kpss_score,
+                "min_ales_score": getattr(pos, "min_ales_score", None),
+                "ales_type": getattr(pos, "ales_type", None),
                 "allowed_departments": pos.allowed_departments,
                 "is_any_department": pos.is_any_department,
                 "min_yds_level": pos.min_yds_level,
@@ -106,6 +108,9 @@ def run_scraper(limit: int = 10, dry_run: bool = False, custom_url: Optional[str
             print("[HATA] İçerik çekilemedi!")
             return
         parsed = parse_announcement_with_gemini(content, fallback_title="Test İlanı")
+        if not parsed:
+            print("[BİLGİ] İlan kapsam dışı veya ayrıştırılamadı (None döndü).")
+            return
         print("\n--- AYRIŞTIRILAN VERİ ÖNİZLEMESİ ---")
         print(parsed.model_dump_json(indent=2))
         return

@@ -88,16 +88,7 @@ export default function AdminPage() {
   } | null>(null);
 
   // Sunucu cookie oturum kontrolü + canlı ilan yükleme
-  useEffect(() => {
-    fetch('/api/admin/auth')
-      .then((r) => r.json())
-      .then((d) => {
-        if (d?.authenticated) {
-          setIsAuthenticated(true);
-        }
-      })
-      .catch(() => {});
-
+  const loadAdminAnnouncements = () => {
     if (isSupabaseConfigured && supabase) {
       (supabase as any)
         .from('announcements')
@@ -108,13 +99,26 @@ export default function AdminPage() {
           if (data && data.length > 0) {
             const sampleTitles = new Set(SAMPLE_ANNOUNCEMENTS.map((s) => s.title));
             const extra = data.filter((a: any) => !sampleTitles.has(a.title) && a.positions?.length > 0);
-            if (extra.length > 0) {
-              setAnnouncementsList([...SAMPLE_ANNOUNCEMENTS, ...extra]);
-            }
+            setAnnouncementsList([...SAMPLE_ANNOUNCEMENTS, ...extra]);
+          } else {
+            setAnnouncementsList(SAMPLE_ANNOUNCEMENTS);
           }
         })
         .catch(() => {});
     }
+  };
+
+  useEffect(() => {
+    fetch('/api/admin/auth')
+      .then((r) => r.json())
+      .then((d) => {
+        if (d?.authenticated) {
+          setIsAuthenticated(true);
+        }
+      })
+      .catch(() => {});
+
+    loadAdminAnnouncements();
   }, []);
 
   // Giriş Yap (Sunucu üzerinden güvenli doğrulama)
@@ -329,6 +333,7 @@ export default function AdminPage() {
       const json = await res.json();
       if (res.ok && json.success) {
         setSuccessMsg(json.message);
+        loadAdminAnnouncements();
       } else {
         setErrorMsg(json.error || 'Tarama sırasında hata oluştu.');
       }
@@ -1221,6 +1226,24 @@ export default function AdminPage() {
                       </span>
 
                       <div className="flex items-center gap-2">
+                        {!ann.id.startsWith('ann-') && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              if (!confirm(`"${ann.title}" ilanını veritabanından kalıcı olarak silmek istiyor musunuz?`)) return;
+                              try {
+                                const res = await fetch(`/api/admin/save?id=${encodeURIComponent(ann.id)}`, { method: 'DELETE' });
+                                if (res.ok) {
+                                  setAnnouncementsList(prev => prev.filter(item => item.id !== ann.id));
+                                }
+                              } catch {}
+                            }}
+                            className="px-3 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-semibold transition-colors flex items-center gap-1"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>Sil</span>
+                          </button>
+                        )}
                         <Link
                           href={`/ilan/${ann.id}`}
                           target="_blank"

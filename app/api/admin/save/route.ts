@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabase/admin';
 import { isAdminAuthorized } from '@/lib/server/admin-auth';
+import { filterActionableConditions } from '@/lib/announcement-filters';
 
 const TELEGRAM_BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || '';
 const APP_URL = process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000';
@@ -63,7 +64,7 @@ export async function POST(req: NextRequest) {
       max_age: pos.max_age || null,
       gender_requirement: pos.gender_requirement || 'HEPSI',
       cities: pos.cities || ['TÜRKİYE GENELİ'],
-      special_conditions: pos.special_conditions || [],
+      special_conditions: filterActionableConditions(pos.special_conditions || []),
       exam_type: pos.exam_type || 'MULAKAT',
     }));
 
@@ -123,5 +124,27 @@ export async function POST(req: NextRequest) {
     });
   } catch (error: any) {
     return NextResponse.json({ error: error.message || 'Kayıt hatası' }, { status: 500 });
+  }
+}
+
+export async function DELETE(req: NextRequest) {
+  if (!isAdminAuthorized(req)) {
+    return NextResponse.json({ error: 'Yetkisiz erişim. Yönetici girişi gereklidir.' }, { status: 401 });
+  }
+  try {
+    if (!supabaseAdmin) {
+      return NextResponse.json({ error: 'Supabase bağlantısı yapılandırılmamış.' }, { status: 500 });
+    }
+    const id = req.nextUrl.searchParams.get('id');
+    if (!id) {
+      return NextResponse.json({ error: 'Silinecek ilan ID eksik.' }, { status: 400 });
+    }
+    const { error } = await supabaseAdmin.from('announcements').delete().eq('id', id);
+    if (error) {
+      return NextResponse.json({ error: error.message }, { status: 500 });
+    }
+    return NextResponse.json({ success: true, deletedId: id });
+  } catch (error: any) {
+    return NextResponse.json({ error: error.message || 'Silme hatası' }, { status: 500 });
   }
 }

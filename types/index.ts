@@ -60,7 +60,9 @@ export interface Position {
   title: string;
   quota: number;
   education_level: EducationLevel;
+  allowed_education_levels?: EducationLevel[];
   kpss_type: KpssType;
+  allowed_kpss_types?: KpssType[];
   min_kpss_score: number;
   min_ales_score?: number | null;
   ales_type?: AlesType | null;

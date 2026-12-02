@@ -1,4 +1,55 @@
-import { UserProfile, Position, MatchEvaluation, MatchStatus, AnnouncementMatchSummary, YdsLevel } from '@/types';
+import { UserProfile, Position, MatchEvaluation, MatchStatus, AnnouncementMatchSummary, YdsLevel, EducationLevel, KpssType } from '@/types';
+
+const EDU_LABELS: Record<string, string> = {
+  LISE: 'Ortaöğretim / Lise',
+  ONLISANS: 'Önlisans',
+  LISANS: 'Lisans',
+  YUKSEK_LISANS: 'Yüksek Lisans',
+};
+
+export function getPositionEducationLevels(
+  position: Pick<Position, 'education_level' | 'allowed_education_levels'>
+): EducationLevel[] {
+  if (Array.isArray(position.allowed_education_levels) && position.allowed_education_levels.length > 0) {
+    return position.allowed_education_levels;
+  }
+  return position.education_level ? [position.education_level] : [];
+}
+
+export function getPositionKpssTypes(
+  position: Pick<Position, 'kpss_type' | 'allowed_kpss_types'>
+): KpssType[] {
+  if (Array.isArray(position.allowed_kpss_types) && position.allowed_kpss_types.length > 0) {
+    return position.allowed_kpss_types;
+  }
+  return position.kpss_type ? [position.kpss_type] : ['KPSS_YOK'];
+}
+
+export function formatEducationLevelsLabel(levels: EducationLevel[]): string {
+  if (!levels || levels.length === 0) return 'Belirtilmedi';
+  return levels.map((l) => EDU_LABELS[l] || l).join(' veya ');
+}
+
+export function formatAnyDepartmentLabel(levels: EducationLevel[]): string {
+  if (!levels || levels.length === 0) return 'Herhangi Bir Program';
+  if (levels.length === 1) {
+    if (levels[0] === 'LISE') return 'Herhangi Bir Ortaöğretim (Lise) Alanı';
+    if (levels[0] === 'ONLISANS') return 'Herhangi Bir Önlisans Programı';
+    if (levels[0] === 'LISANS') return 'Herhangi Bir Lisans Programı';
+    if (levels[0] === 'YUKSEK_LISANS') return 'Herhangi Bir Yüksek Lisans Programı';
+  }
+  return `Herhangi Bir ${levels.map((l) => EDU_LABELS[l] || l).join(' / ')} Programı`;
+}
+
+function doesUserEduMatch(userLevel: EducationLevel, requiredLevels: EducationLevel[]): boolean {
+  return requiredLevels.some((reqLevel) => {
+    if (reqLevel === 'YUKSEK_LISANS') return userLevel === 'YUKSEK_LISANS';
+    if (reqLevel === 'LISANS') return userLevel === 'LISANS' || userLevel === 'YUKSEK_LISANS';
+    if (reqLevel === 'ONLISANS') return userLevel === 'ONLISANS';
+    if (reqLevel === 'LISE') return userLevel === 'LISE';
+    return false;
+  });
+}
 
 const YDS_WEIGHTS: Record<string, number> = {
   YOK: 0,
@@ -36,6 +87,50 @@ export function normalizeTurkish(text: string): string {
     .replace(/ç/g, 'c')
     .toLowerCase()
     .trim();
+}
+
+const NON_CRITERIA_CONDITION_PATTERNS = [
+  'arsiv arastirmasi',
+  'guvenlik sorusturmasi',
+  '657 sayili kanun',
+  '48 inci madde',
+  '48. madde',
+  'turk vatandasi',
+  't.c. vatandasi',
+  'kamu haklarindan mahrum',
+  'yuz kizartici suc',
+  'emeklilik veya yaslilik ayligi',
+  'yaslilik ayligi almiyor',
+  'gorevini devamli yapmasina engel',
+  'akil hastaligi bulunmamak',
+  'saglik durumu bulunmamak',
+  'kasten islenen bir suctan',
+  'tercih kilavuzu uzerinden mulakatsiz',
+];
+
+/**
+ * Arşiv araştırması, güvenlik soruşturması veya tüm kamu alımlarındaki genel 657/48 şartları gibi
+ * başvuru kriteri değil sonuç/prosedür/takvim notu niteliğindeki ifadeleri ayıklar.
+ */
+export function isNonCriteriaCondition(condition: string): boolean {
+  if (!condition || !condition.trim()) return true;
+  const norm = normalizeTurkish(condition);
+  if (NON_CRITERIA_CONDITION_PATTERNS.some((pattern) => norm.includes(pattern))) {
+    return true;
+  }
+  // Bilgilendirici sınav takvimi notları (örn: "Yazılı sınav 16-17 Ocak 2027 tarihlerinde Ankara'da yapılacaktır")
+  if (
+    norm.includes('sinav') &&
+    (norm.includes('yapilacaktir') || norm.includes('tarihlerinde') || norm.includes('tarihinde'))
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function filterActionableConditions(conditions?: string[] | null): string[] {
+  if (!Array.isArray(conditions)) return [];
+  return conditions.filter((c) => !isNonCriteriaCondition(c));
 }
 
 export function calculateAge(birthDateStr?: string): number | null {
@@ -124,6 +219,15 @@ export function evaluateMatch(
   position: Position,
   announcementDeadline?: string
 ): MatchEvaluation {
+  const actionableSpecialConditions = filterActionableConditions(position.special_conditions);
+  const allowedEduLevels = getPositionEducationLevels(position);
+  const allowedKpssTypes = getPositionKpssTypes(position);
+  const requiredEduText = formatEducationLevelsLabel(allowedEduLevels);
+  const requiredAnyDeptText = formatAnyDepartmentLabel(allowedEduLevels);
+  const requiredKpssText = allowedKpssTypes.includes('KPSS_YOK')
+    ? 'Şart Yok'
+    : `${allowedKpssTypes.join(' / ')} ≥ ${position.min_kpss_score}`;
+
   // Eğer kullanıcı profili hiç girilmemişse veya boşsa
   if (!user || (!user.education_level && !user.department && !user.kpss_score && !user.ales_score)) {
     return {
@@ -131,15 +235,15 @@ export function evaluateMatch(
       reasons: ['Kriterlerinizi karşılaştırmak için profilinizi doldurunuz.'],
       isMatch: false,
       criteriaMatrix: {
-        education: { match: false, user: 'Girilmedi', required: position.education_level },
-        department: { match: false, user: 'Girilmedi', required: position.is_any_department ? 'Tüm Bölümler' : position.allowed_departments.join(', ') || 'Belirtilmedi' },
-        kpss: { match: false, user: 'Girilmedi', required: `${position.kpss_type} (${position.min_kpss_score})` },
+        education: { match: false, user: 'Girilmedi', required: requiredEduText },
+        department: { match: false, user: 'Girilmedi', required: position.is_any_department ? requiredAnyDeptText : position.allowed_departments.join(', ') || 'Belirtilmedi' },
+        kpss: { match: false, user: 'Girilmedi', required: requiredKpssText },
         ales: position.min_ales_score ? { match: false, user: 'Girilmedi', required: `En az ${position.min_ales_score}` } : undefined,
         yds: { match: true, user: 'Girilmedi', required: position.min_yds_level },
         age: { match: true, user: 'Girilmedi', required: position.max_age ? `Azami ${position.max_age}` : 'Sınır Yok' },
         gender: { match: true, user: 'Girilmedi', required: position.gender_requirement },
         graduation: { match: true, message: 'Mezuniyet durumu girilmedi' },
-        specialConditions: { match: position.special_conditions.length === 0, pendingConditions: position.special_conditions },
+        specialConditions: { match: actionableSpecialConditions.length === 0, pendingConditions: actionableSpecialConditions },
       },
     };
   }
@@ -171,21 +275,10 @@ export function evaluateMatch(
 
   // Kullanıcının tüm diplomalarını tara; en az biri hem düzeyi hem de bölümü sağlıyorsa tam uyum sağla
   for (const edu of allUserEducations) {
-    let currentEduLevelMatch = false;
-    if (edu.level) {
-      if (position.education_level === 'YUKSEK_LISANS' && edu.level === 'YUKSEK_LISANS') {
-        currentEduLevelMatch = true;
-      } else if (position.education_level === 'LISANS' && (edu.level === 'LISANS' || edu.level === 'YUKSEK_LISANS')) {
-        currentEduLevelMatch = true;
-      } else if (position.education_level === 'ONLISANS' && edu.level === 'ONLISANS') {
-        currentEduLevelMatch = true;
-      } else if (position.education_level === 'LISE' && edu.level === 'LISE') {
-        currentEduLevelMatch = true;
-      }
-    }
+    const currentEduLevelMatch = edu.level ? doesUserEduMatch(edu.level, allowedEduLevels) : false;
 
     const foundDept = position.is_any_department
-      ? (edu.dept || 'Tüm Bölümler')
+      ? (edu.dept || requiredAnyDeptText)
       : findMatchedDepartment(edu.dept, position.allowed_departments ?? []);
 
     if (currentEduLevelMatch && foundDept !== null) {
@@ -200,11 +293,8 @@ export function evaluateMatch(
   // Eğer ikili tam uyum bulunamadıysa, ayrı ayrı en az birinin düzey veya bölümü tutup tutmadığına bak
   if (!eduMatch || !deptMatch) {
     for (const edu of allUserEducations) {
-      if (edu.level) {
-        if (position.education_level === 'YUKSEK_LISANS' && edu.level === 'YUKSEK_LISANS') eduMatch = true;
-        else if (position.education_level === 'LISANS' && (edu.level === 'LISANS' || edu.level === 'YUKSEK_LISANS')) eduMatch = true;
-        else if (position.education_level === 'ONLISANS' && edu.level === 'ONLISANS') eduMatch = true;
-        else if (position.education_level === 'LISE' && edu.level === 'LISE') eduMatch = true;
+      if (edu.level && doesUserEduMatch(edu.level, allowedEduLevels)) {
+        eduMatch = true;
       }
       if (checkDepartmentMatch(edu.dept, position.allowed_departments ?? [], position.is_any_department ?? false)) {
         deptMatch = true;
@@ -214,7 +304,7 @@ export function evaluateMatch(
     if (!eduMatch) {
       isUnfit = true;
       const userLevels = allUserEducations.map(e => e.level).filter(Boolean).join(', ');
-      reasons.push(`Bu kadro ${position.education_level} mezuniyeti istemektedir. Profilinizdeki düzeyler: ${userLevels || 'Girilmedi'}`);
+      reasons.push(`Bu kadro ${requiredEduText} mezuniyeti istemektedir. Profilinizdeki düzeyler: ${userLevels || 'Girilmedi'}`);
     }
 
     if (!deptMatch) {
@@ -227,13 +317,21 @@ export function evaluateMatch(
   // 3. KPSS PUANI VE TÜRÜ
   let kpssMatch = true;
   let kpssDetail = 'Uyumlu';
-  if (position.kpss_type !== 'KPSS_YOK') {
-    const isP3Compatible = (position.kpss_type === 'KPSSP48' || position.kpss_type === 'KPSSP43' || position.kpss_type === 'KPSSP32') && user.kpss_type === 'KPSSP3';
-    if (!user.kpss_type || (user.kpss_type !== position.kpss_type && !isP3Compatible)) {
+  if (!allowedKpssTypes.includes('KPSS_YOK')) {
+    const kpssTypeMatched = Boolean(
+      user.kpss_type &&
+      allowedKpssTypes.some(
+        (reqType) =>
+          user.kpss_type === reqType ||
+          ((reqType === 'KPSSP48' || reqType === 'KPSSP43' || reqType === 'KPSSP32') && user.kpss_type === 'KPSSP3')
+      )
+    );
+    if (!kpssTypeMatched) {
       isUnfit = true;
       kpssMatch = false;
-      kpssDetail = `İlan ${position.kpss_type} istiyor, sizde ${user.kpss_type || 'Tanımsız'}`;
-      reasons.push(`Bu kadro ${position.kpss_type} puanı istemektedir.`);
+      const reqListText = allowedKpssTypes.join(' veya ');
+      kpssDetail = `İlan ${reqListText} istiyor, sizde ${user.kpss_type || 'Tanımsız'}`;
+      reasons.push(`Bu kadro ${reqListText} puanı istemektedir.`);
     } else if (position.min_kpss_score > 0 && (user.kpss_score || 0) < position.min_kpss_score) {
       isUnfit = true;
       kpssMatch = false;
@@ -367,17 +465,69 @@ export function evaluateMatch(
   }
 
   // 10. ÖZEL ŞARTLAR, SERTİFİKALAR, BİLGİSAYAR DERSİ VE TECRÜBE
+  const matchesCertificateAliases = (userCerts: string[], normCond: string): boolean => {
+    if (userCerts.some((c) => normCond.includes(c) || c.includes(normCond))) {
+      return true;
+    }
+    const requiresDuration = /\b\d+\s*(yil|yildir|sene)\b/.test(normCond);
+    if (!requiresDuration) {
+      if ((normCond.includes('surucu belgesi') || normCond.includes('ehliyet')) && (normCond.includes('b sinifi') || normCond.includes('b veya d'))) {
+        if (userCerts.some((c) => c.includes('b sinifi') || c.includes('d sinifi') || c.includes('c sinifi'))) return true;
+      }
+      if (normCond.includes('d sinifi') && userCerts.some((c) => c.includes('d sinifi'))) return true;
+      if (normCond.includes('c sinifi') && userCerts.some((c) => c.includes('c sinifi'))) return true;
+    }
+    if (normCond.includes('ozel guvenlik') && (normCond.includes('kart') || normCond.includes('kimlik'))) {
+      if (normCond.includes('silahli veya silahsiz')) {
+        if (userCerts.some((c) => c.includes('ozel guvenlik'))) return true;
+      } else if (normCond.includes('silahli')) {
+        if (userCerts.some((c) => c.includes('silahli ozel guvenlik'))) return true;
+      } else if (userCerts.some((c) => c.includes('ozel guvenlik'))) {
+        return true;
+      }
+    }
+    if ((normCond.includes('src 2') || normCond.includes('src 1')) && userCerts.some((c) => c.includes('src 2') || c.includes('src 1'))) return true;
+    if ((normCond.includes('src 4') || normCond.includes('src 3')) && userCerts.some((c) => c.includes('src 4') || c.includes('src 3'))) return true;
+    if (normCond.includes('psikoteknik') && userCerts.some((c) => c.includes('psikoteknik'))) return true;
+    if (normCond.includes('ilk yardim') && userCerts.some((c) => c.includes('ilk yardim'))) return true;
+    if ((normCond.includes('klavye') || normCond.includes('zabit')) && userCerts.some((c) => c.includes('klavye'))) return true;
+    if (normCond.includes('ascilik') && userCerts.some((c) => c.includes('ascilik'))) return true;
+    return false;
+  };
+
   const pendingConditions: string[] = [];
-  if (position.special_conditions && position.special_conditions.length > 0) {
+  if (actionableSpecialConditions.length > 0) {
     const userCerts = (user.certificates || []).map(normalizeTurkish);
 
-    for (const cond of position.special_conditions) {
+    for (const cond of actionableSpecialConditions) {
       const normCond = normalizeTurkish(cond);
 
-      // A) Eğer boy şartıysa ve kullanıcının boyu gereksinimi karşılıyorsa, şartı karşılandı say
-      const isHeightCond = normCond.includes('boy') || normCond.includes('1.67') || normCond.includes('1.60') || normCond.includes('167') || normCond.includes('160');
-      if (isHeightCond && user.height && requiredMinHeight && user.height >= requiredMinHeight) {
+      // A) Boy şartı zaten 9. adımda değerlendirildi
+      const isHeightCond = normCond.includes('boy') || normCond.includes('1.67') || normCond.includes('1.60') || normCond.includes('1.70') || normCond.includes('167') || normCond.includes('160') || normCond.includes('170');
+      if (isHeightCond && requiredMinHeight) {
         continue;
+      }
+
+      // A2) KPSS / Yaş / YDS gibi zaten matriste kontrol edilen şartların tekrarı
+      const isRedundantKpss = normCond.includes('kpss') && normCond.includes('puan') && !allowedKpssTypes.includes('KPSS_YOK');
+      if (isRedundantKpss) continue;
+
+      const isRedundantAge = (normCond.includes('yasini doldurmamis') || normCond.includes('yas araliginda')) && Boolean(position.max_age && position.max_age > 0);
+      if (isRedundantAge) continue;
+
+      const isRedundantYds = (normCond.includes('yds') || normCond.includes('yokdil') || normCond.includes('yabanci dil')) && position.min_yds_level !== 'YOK';
+      if (isRedundantYds) continue;
+
+      // A3) Askerlik şartı profildeki military_status üzerinden doğrulanır
+      if (normCond.includes('askerlik')) {
+        if (
+          user.gender === 'KADIN' ||
+          user.military_status === 'YAPILDI' ||
+          user.military_status === 'MUAFIYET' ||
+          user.military_status === 'TECİLLİ'
+        ) {
+          continue;
+        }
       }
 
       // B) Bilgisayar Dersi Transkript Kuralı (MEB Bilgisayar Sertifikası Muafiyeti)
@@ -405,9 +555,8 @@ export function evaluateMatch(
         continue;
       }
 
-      // E) Sertifikalar Listesi Eşleşmesi
-      const hasCert = userCerts.some(c => normCond.includes(c) || c.includes(normCond));
-      if (!hasCert) {
+      // E) Sertifikalar & Ehliyet Listesi Eşleşmesi
+      if (!matchesCertificateAliases(userCerts, normCond)) {
         pendingConditions.push(cond);
       }
     }
@@ -439,13 +588,13 @@ export function evaluateMatch(
       education: {
         match: eduMatch,
         user: matchedEducationLabel ? matchedEducationLabel : (user.education_level || 'Belirtilmedi'),
-        required: position.education_level,
+        required: requiredEduText,
       },
       department: {
         match: deptMatch,
         user: matchedEducationLabel ? matchedEducationLabel : (allUserEducations.map(e => e.dept).filter(Boolean).join(', ') || 'Belirtilmedi'),
         required: (() => {
-          if (position.is_any_department) return 'Herhangi Bir Program';
+          if (position.is_any_department) return requiredAnyDeptText;
           const list = position.allowed_departments || [];
           if (list.length === 0) return 'Belirtilmedi';
           if (matchedAllowedDeptName) {
@@ -462,7 +611,7 @@ export function evaluateMatch(
       kpss: {
         match: kpssMatch,
         user: `${user.kpss_type || 'Girilmedi'} (${user.kpss_score || 0})`,
-        required: position.kpss_type === 'KPSS_YOK' ? 'Şart Yok' : `${position.kpss_type} ≥ ${position.min_kpss_score}`,
+        required: requiredKpssText,
       },
       ales: position.min_ales_score ? {
         match: alesMatch,

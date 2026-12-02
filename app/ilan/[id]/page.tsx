@@ -32,7 +32,16 @@ import { Announcement, Position, MatchEvaluation } from '@/types';
 import { SAMPLE_ANNOUNCEMENTS } from '@/lib/sample-data';
 import { supabase, isSupabaseConfigured } from '@/lib/supabase/client';
 import { useUserProfile } from '@/lib/context/user-profile-context';
-import { evaluateMatch } from '@/lib/matcher';
+import {
+  evaluateMatch,
+  getPositionEducationLevels,
+  formatEducationLevelsLabel,
+  formatAnyDepartmentLabel,
+} from '@/lib/matcher';
+import {
+  filterActionableConditions,
+  isCorruptedOrAcademicFacultyAnnouncement,
+} from '@/lib/announcement-filters';
 
 export default function AnnouncementDetailPage() {
   const params = useParams();
@@ -69,8 +78,15 @@ export default function AnnouncementDetailPage() {
             .eq('id', id)
             .single();
 
-          if (data && !error) {
-            setAnnouncement(data as Announcement);
+          if (data && !error && !isCorruptedOrAcademicFacultyAnnouncement(data as Announcement)) {
+            const sanitized: Announcement = {
+              ...(data as Announcement),
+              positions: ((data as Announcement).positions || []).map((p) => ({
+                ...p,
+                special_conditions: filterActionableConditions(p.special_conditions),
+              })),
+            };
+            setAnnouncement(sanitized);
           }
         } catch (e) {
           console.warn('İlan detayı çekilirken hata oluştu:', e);
@@ -417,7 +433,7 @@ export default function AnnouncementDetailPage() {
                           {position.quota} Kontenjan
                         </span>
                         <span>•</span>
-                        <span>Eğitim: {position.education_level}</span>
+                        <span>Eğitim: {formatEducationLevelsLabel(getPositionEducationLevels(position))}</span>
                         <span>•</span>
                         <span>{position.cities.join(', ')}</span>
                       </div>
@@ -480,7 +496,7 @@ export default function AnnouncementDetailPage() {
                         className="text-xs text-slate-800 line-clamp-2 leading-snug"
                         title={
                           position.is_any_department
-                            ? 'Tüm Bölümler'
+                            ? formatAnyDepartmentLabel(getPositionEducationLevels(position))
                             : position.allowed_departments.join(', ')
                         }
                       >
@@ -561,19 +577,23 @@ export default function AnnouncementDetailPage() {
                   </div>
 
                   {/* Özel Şartlar / İstenen Belgeler */}
-                  {position.special_conditions && position.special_conditions.length > 0 && (
-                    <div className="p-3 rounded-xl bg-amber-50/70 border border-amber-200 text-xs text-amber-900 space-y-1">
-                      <span className="font-bold flex items-center gap-1 text-amber-950">
-                        <ShieldAlert className="w-3.5 h-3.5" />
-                        Özel Şartlar ve İstenen Belgeler:
-                      </span>
-                      <ul className="list-disc list-inside space-y-0.5">
-                        {position.special_conditions.map((sc, i) => (
-                          <li key={i}>{sc}</li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
+                  {(() => {
+                    const actionableConditions = filterActionableConditions(position.special_conditions);
+                    if (actionableConditions.length === 0) return null;
+                    return (
+                      <div className="p-3 rounded-xl bg-amber-50/70 border border-amber-200 text-xs text-amber-900 space-y-1">
+                        <span className="font-bold flex items-center gap-1 text-amber-950">
+                          <ShieldAlert className="w-3.5 h-3.5" />
+                          Özel Şartlar ve İstenen Belgeler:
+                        </span>
+                        <ul className="list-disc list-inside space-y-0.5">
+                          {actionableConditions.map((sc, i) => (
+                            <li key={i}>{sc}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    );
+                  })()}
 
                   {/* GEÇMİŞ YIL TABAN PUAN ARŞİV BİLGİSİ */}
                   {(() => {

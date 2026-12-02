@@ -33,11 +33,20 @@ import {
   AlertTriangle,
   UserCheck
 } from 'lucide-react';
-import { Announcement, Position, MatchStatus } from '@/types';
+import { Announcement, Position, MatchStatus, EducationLevel } from '@/types';
 import { SAMPLE_ANNOUNCEMENTS } from '@/lib/sample-data';
 import { supabase, isSupabaseConfigured } from '@/lib/supabase/client';
 import { useUserProfile } from '@/lib/context/user-profile-context';
-import { computeAnnouncementMatch } from '@/lib/matcher';
+import {
+  computeAnnouncementMatch,
+  getPositionEducationLevels,
+  formatEducationLevelsLabel,
+  formatAnyDepartmentLabel,
+} from '@/lib/matcher';
+import {
+  filterActionableConditions,
+  isCorruptedOrAcademicFacultyAnnouncement,
+} from '@/lib/announcement-filters';
 import { WhatsAppIcon } from '@/components/WhatsAppIcon';
 import { openWhatsappShare } from '@/lib/share';
 
@@ -103,18 +112,21 @@ export default function HomePage() {
                 ...p,
                 is_any_department: p.is_any_department ?? false,
                 allowed_departments: p.allowed_departments ?? [],
-                special_conditions: p.special_conditions ?? [],
+                special_conditions: filterActionableConditions(p.special_conditions ?? []),
                 cities: p.cities ?? [],
               })),
             }))
-            .filter((a: any) => (a.positions || []).length > 0);
+            .filter((a: any) => (a.positions || []).length > 0 && !isCorruptedOrAcademicFacultyAnnouncement(a));
 
           // SAMPLE_ANNOUNCEMENTS'i daima temel al, veritabanındaki yeni ilanları üstüne ekle (süresi geçmiş veya sahte olanları alma)
           const sampleUrls = new Set(SAMPLE_ANNOUNCEMENTS.map(s => s.source_url));
+          const samplePdfUrls = new Set(SAMPLE_ANNOUNCEMENTS.map(s => s.official_pdf_url).filter(Boolean));
           const sampleTitles = new Set(SAMPLE_ANNOUNCEMENTS.map(s => s.title));
           const nowMs = Date.now();
           const extraFromDb = normalizedDb.filter((a: any) => 
             !sampleUrls.has(a.source_url) && 
+            (!a.official_pdf_url || !samplePdfUrls.has(a.official_pdf_url)) &&
+            !samplePdfUrls.has(a.source_url) &&
             !sampleTitles.has(a.title) &&
             a.is_active === true &&
             !a.title.includes('450 Sözleşmeli') &&
@@ -218,7 +230,9 @@ export default function HomePage() {
 
       // 4. Eğitim Düzeyi
       if (selectedEduLevel) {
-        const matchesEdu = (item.positions || []).some(p => p.education_level === selectedEduLevel);
+        const matchesEdu = (item.positions || []).some(p =>
+          getPositionEducationLevels(p).includes(selectedEduLevel as EducationLevel)
+        );
         if (!matchesEdu) return false;
       }
 
@@ -1049,10 +1063,15 @@ export default function HomePage() {
 
                   // İlan Şart ve Kadro Özetleri
                   const firstPos = positions[0];
+                  const firstPosEduLevels = firstPos ? getPositionEducationLevels(firstPos) : [];
+                  const allAnnEduLevels = Array.from(
+                    new Set(positions.flatMap(p => getPositionEducationLevels(p)))
+                  );
                   const positionsText = positions.map(p => p.title).join(', ');
                   const departmentsText = firstPos?.is_any_department
-                    ? 'Tüm Lisans/Önlisans Programları'
+                    ? formatAnyDepartmentLabel(firstPosEduLevels)
                     : (firstPos?.allowed_departments?.slice(0, 3).join(', ') || 'Belirtilen Bölümler');
+                  const eduSummaryText = formatEducationLevelsLabel(allAnnEduLevels);
 
                   // Uygunluk Rozeti
                   let matchButton = null;
@@ -1218,7 +1237,7 @@ export default function HomePage() {
                             KOŞULLAR:
                           </span>
                           <span className="text-slate-600 line-clamp-1">
-                            {departmentsText} • {firstPos?.education_level} {firstPos?.kpss_type !== 'KPSS_YOK' ? `• KPSS: ${firstPos?.min_kpss_score}` : ''}
+                            {departmentsText} • {eduSummaryText} {firstPos?.kpss_type !== 'KPSS_YOK' ? `• KPSS: ${firstPos?.min_kpss_score}` : ''}
                           </span>
                         </div>
 
@@ -1252,7 +1271,7 @@ export default function HomePage() {
                               {matchSummary.matchedPositions
                                 .filter(mp => mp.evaluation.status === 'BELKI')
                                 .flatMap(mp => {
-                                  const specConds = mp.position.special_conditions || [];
+                                  const specConds = filterActionableConditions(mp.position.special_conditions || []);
                                   const specReasons = (mp.evaluation.reasons || []).filter(r => 
                                     r.includes('şart') || r.includes('belge') || r.includes('YDS') || r.includes('ALES') || r.includes('tecrübe') || r.includes('öğrenci')
                                   );
